@@ -392,10 +392,13 @@ struct DouyinGlassStore {
                 var rollbackOK = true
                 do {
                     try db.exec("ROLLBACK")
-                    if (try db.findRecord(Self.groupKey, allowsPlaceholder: true)?.data) != groupBlob ||
-                        try db.read(Self.startupKey) != startupBlob ||
-                        (try db.findRecord(Self.settingsKey)?.data) != settingsBlob ||
-                        try db.guardEnabled() != hadGuard { rollbackOK = false }
+                    let rolledGroup = try db.findRecord(Self.groupKey, allowsPlaceholder: true)?.data
+                    let rolledStartup = try db.read(Self.startupKey)
+                    let rolledSettings = try db.findRecord(Self.settingsKey)?.data
+                    let rolledGuard = try db.guardEnabled()
+                    if rolledGroup != groupBlob || rolledStartup != startupBlob || rolledSettings != settingsBlob || rolledGuard != hadGuard {
+                        rollbackOK = false
+                    }
                 } catch { rollbackOK = false }
                 for index in written.reversed() {
                     do {
