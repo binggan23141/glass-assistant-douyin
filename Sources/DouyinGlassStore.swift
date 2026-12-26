@@ -21,14 +21,15 @@ struct DouyinSnapshot: Sendable {
 }
 
 private struct DouyinRecord: Equatable {
+    let domain: String
     let storageType: Int64
     let data: Data?
 }
 
 private final class DouyinDatabase {
-    var handle: OpaquePointer?
-    static let filter = " WHERE DOMAIN='com.aweme.AWEStorage.foundation' AND KEY=?"
+    static let canonicalDomain = "com.aweme.AWEStorage.foundation"
     static let guardPrefix = "ga_douyin_guard_v1_"
+    var handle: OpaquePointer?
 
     init(_ path: String, write: Bool) throws {
         let status = sqlite3_open_v2(path, &handle, write ? SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY, nil)
@@ -40,40 +41,45 @@ private final class DouyinDatabase {
     func exec(_ sql: String) throws {
         guard sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK else { throw failure() }
     }
+    private func text(_ st: OpaquePointer, _ col: Int32) -> String {
+        guard let pointer = sqlite3_column_text(st, col) else { return "" }
+        return String(cString: pointer)
+    }
+    private func blob(_ st: OpaquePointer, _ col: Int32, key: String, type: Int64, allowsPlaceholder: Bool) throws -> Data? {
+        let columnType = sqlite3_column_type(st, col)
+        if allowsPlaceholder && type == 0 && columnType == SQLITE_NULL {
+            // 抖音/TikTok 可将 Libra 缓存迁移到 chunk，留下 TYPE=0、DATA=NULL 的占位记录。
+            return nil
+        }
+        guard columnType == SQLITE_BLOB else {
+            throw douyinError(GL("抖音配置记录 DATA 类型异常（\(key)，TYPE=\(type)，SQLite 类型=\(columnType)），未修改。"))
+        }
+        let count = Int(sqlite3_column_bytes(st, col))
+        guard count > 0, count <= 64 * 1024 * 1024, let bytes = sqlite3_column_blob(st, col) else {
+            throw douyinError(GL("抖音配置记录为空或过大（\(key)），未修改。"))
+        }
+        return Data(bytes: bytes, count: count)
+    }
 
-    /// 读取一条 UnifyStorage 记录；记录不存在时返回 nil（用于可选的 Libra/设置缓存）。
+    /// 先按 `com.aweme.AWEStorage.foundation` 域查找，找不到再跨域兜底。
     func findRecord(_ key: String, allowsPlaceholder: Bool = false) throws -> DouyinRecord? {
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, "SELECT TYPE,DATA FROM UNIFYTABLE" + Self.filter, -1, &statement, nil) == SQLITE_OK else { throw failure() }
+        let sql = "SELECT DOMAIN,TYPE,DATA FROM UNIFYTABLE WHERE KEY=? ORDER BY CASE WHEN DOMAIN='\(Self.canonicalDomain)' THEN 0 ELSE 1 END, DOMAIN LIMIT 2"
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else { throw failure() }
         defer { sqlite3_finalize(statement) }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         guard sqlite3_bind_text(statement, 1, key, -1, transient) == SQLITE_OK else { throw failure() }
         let status = sqlite3_step(statement)
         if status == SQLITE_DONE { return nil }
         guard status == SQLITE_ROW else { throw failure() }
-        guard sqlite3_column_type(statement, 0) == SQLITE_INTEGER else {
-            throw douyinError(GL("抖音配置记录 TYPE 类型异常（\(key)），未修改。"))
-        }
-        let storageType = sqlite3_column_int64(statement, 0)
-        let columnType = sqlite3_column_type(statement, 1)
-        let data: Data?
-        if allowsPlaceholder && storageType == 0 && columnType == SQLITE_NULL {
-            // 抖音/TikTok 可将 Libra 缓存迁移到 chunk，留下 TYPE=0、DATA=NULL 的占位记录。
-            data = nil
-        } else {
-            guard columnType == SQLITE_BLOB else {
-                throw douyinError(GL("抖音配置记录 DATA 类型异常（\(key)，TYPE=\(storageType)，SQLite 类型=\(columnType)），未修改。"))
-            }
-            let count = Int(sqlite3_column_bytes(statement, 1))
-            guard count > 0, count <= 64 * 1024 * 1024, let bytes = sqlite3_column_blob(statement, 1) else {
-                throw douyinError(GL("抖音配置记录为空或过大（\(key)），未修改。"))
-            }
-            data = Data(bytes: bytes, count: count)
-        }
+        let domain = text(statement, 0)
+        let type = sqlite3_column_int64(statement, 1)
+        let data = try blob(statement, 2, key: key, type: type, allowsPlaceholder: allowsPlaceholder)
         let next = sqlite3_step(statement)
-        if next == SQLITE_ROW { throw douyinError(GL("抖音配置记录不唯一（\(key)），已停止操作。")) }
-        guard next == SQLITE_DONE else { throw failure() }
-        return DouyinRecord(storageType: storageType, data: data)
+        if next == SQLITE_ROW {
+            if domain != Self.canonicalDomain { throw douyinError(GL("抖音配置记录不唯一（\(key)），已停止操作。")) }
+        } else if next != SQLITE_DONE { throw failure() }
+        return DouyinRecord(domain: domain, storageType: type, data: data)
     }
 
     func record(_ key: String, allowsPlaceholder: Bool = false) throws -> DouyinRecord {
@@ -90,14 +96,49 @@ private final class DouyinDatabase {
         return data
     }
 
-    func update(_ data: Data, key: String) throws {
+    func update(_ data: Data, key: String, domain: String) throws {
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, "UPDATE UNIFYTABLE SET DATA=?" + Self.filter, -1, &statement, nil) == SQLITE_OK else { throw failure() }
+        guard sqlite3_prepare_v2(handle, "UPDATE UNIFYTABLE SET DATA=? WHERE DOMAIN=? AND KEY=?", -1, &statement, nil) == SQLITE_OK else { throw failure() }
         defer { sqlite3_finalize(statement) }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         let status = data.withUnsafeBytes { sqlite3_bind_blob(statement, 1, $0.baseAddress, Int32(data.count), transient) }
-        guard status == SQLITE_OK, sqlite3_bind_text(statement, 2, key, -1, transient) == SQLITE_OK,
-              sqlite3_step(statement) == SQLITE_DONE, sqlite3_changes(handle) == 1 else { throw failure() }
+        guard status == SQLITE_OK,
+              sqlite3_bind_text(statement, 2, domain, -1, transient) == SQLITE_OK,
+              sqlite3_bind_text(statement, 3, key, -1, transient) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_DONE,
+              sqlite3_changes(handle) == 1 else { throw failure() }
+    }
+
+    /// 找不到 AB 记录时给出的只读诊断：总行数、域分布、疑似 AB/设置候选键。
+    func diagnostics() throws -> String {
+        var lines: [String] = []
+        var statement: OpaquePointer?
+        var total = 0
+        if sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM UNIFYTABLE", -1, &statement, nil) == SQLITE_OK {
+            if sqlite3_step(statement) == SQLITE_ROW { total = Int(sqlite3_column_int64(statement, 0)) }
+        }
+        sqlite3_finalize(statement)
+        lines.append(GL("库内共 \(total) 行"))
+        statement = nil
+        if sqlite3_prepare_v2(handle, "SELECT DOMAIN, COUNT(*) FROM UNIFYTABLE GROUP BY DOMAIN ORDER BY COUNT(*) DESC LIMIT 8", -1, &statement, nil) == SQLITE_OK {
+            var domains: [String] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                domains.append("\(text(statement, 0)):\(sqlite3_column_int64(statement, 1))")
+            }
+            if !domains.isEmpty { lines.append(GL("域：") + domains.joined(separator: " / ")) }
+        }
+        sqlite3_finalize(statement)
+        statement = nil
+        let sql = "SELECT DOMAIN,KEY,TYPE,LENGTH(DATA) FROM UNIFYTABLE WHERE KEY LIKE '%abtest%' OR KEY LIKE '%ab_test%' OR KEY LIKE '%libra%' OR KEY LIKE '%settings%' OR KEY LIKE '%persist%' OR KEY LIKE '%groupData%' OR KEY LIKE '%experiment%' OR KEY LIKE '%expt%' ORDER BY KEY LIMIT 16"
+        if sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK {
+            var rows: [String] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                rows.append("\(text(statement, 0)) | \(text(statement, 1)) | type=\(sqlite3_column_int64(statement, 2)) len=\(sqlite3_column_int64(statement, 3))")
+            }
+            lines.append(GL("候选键：") + (rows.isEmpty ? GL("无") : "\n" + rows.joined(separator: "\n")))
+        }
+        sqlite3_finalize(statement)
+        return lines.joined(separator: "\n")
     }
 
     // 只管理本模块创建的三个触发器，保护整条启动快照。
@@ -119,7 +160,7 @@ private final class DouyinDatabase {
         Dictionary(uniqueKeysWithValues: ["INSERT", "UPDATE", "DELETE"].map { op in
             let side = op == "INSERT" ? "NEW" : "OLD"
             let name = guardPrefix + op.lowercased()
-            let sql = "CREATE TRIGGER \(name) BEFORE \(op) ON UNIFYTABLE WHEN \(side).DOMAIN='com.aweme.AWEStorage.foundation' AND \(side).KEY='com.aweme.abtestManager.persistDataKey' BEGIN SELECT RAISE(IGNORE); END"
+            let sql = "CREATE TRIGGER \(name) BEFORE \(op) ON UNIFYTABLE WHEN \(side).KEY='com.aweme.abtestManager.persistDataKey' BEGIN SELECT RAISE(IGNORE); END"
             return (name, sql)
         })
     }
@@ -226,7 +267,13 @@ struct DouyinGlassStore {
     func inspect(container: String) throws -> DouyinSnapshot {
         try access(container) { root in
             let db = try DouyinDatabase(path(root, Self.dbPath).path, write: false)
-            let startupBlob = try db.read(Self.startupKey)
+            let startupBlob: Data
+            do {
+                startupBlob = try db.read(Self.startupKey)
+            } catch {
+                let info = (try? db.diagnostics()) ?? GL("数据库诊断读取失败。")
+                throw douyinError(error.localizedDescription + "\n" + info)
+            }
             let startup = try state(startupBlob)
             let startupFlags = flags(startup)
             var settingsFlags: [String: Bool]? = nil
@@ -281,8 +328,12 @@ struct DouyinGlassStore {
             let metaData = try readIfExists(metaURL)
             let hasAux = chunkData != nil && metaData != nil
             if (chunkData == nil) != (metaData == nil) { throw douyinError(GL("抖音辅助缓存不完整，未修改。")) }
-            let startupBlob = try db.read(Self.startupKey)
-            let settingsBlob = try db.findRecord(Self.settingsKey)?.data
+            let startupRecord = try db.record(Self.startupKey)
+            guard let startupBlob = startupRecord.data else {
+                throw douyinError(GL("抖音配置记录 DATA 为空（\(Self.startupKey)），未修改。"))
+            }
+            let settingsRecord = try db.findRecord(Self.settingsKey)
+            let settingsBlob = settingsRecord?.data
             let groupRecord = try db.findRecord(Self.groupKey, allowsPlaceholder: true)
             let groupBlob = groupRecord?.data
             var chunk: [AnyHashable: Any]? = nil
@@ -375,9 +426,9 @@ struct DouyinGlassStore {
                         guard try read(auxURLs[index]) == outputs[index] else { throw douyinError(GL("抖音辅助缓存回读失败。")) }
                     }
                 }
-                if let newGroup, newGroup != groupBlob { try db.update(newGroup, key: Self.groupKey) }
-                if newStartup != startupBlob { try db.update(newStartup, key: Self.startupKey) }
-                if let newSettings, let settingsBlob, newSettings != settingsBlob { try db.update(newSettings, key: Self.settingsKey) }
+                if let newGroup, newGroup != groupBlob { try db.update(newGroup, key: Self.groupKey, domain: groupRecord?.domain ?? DouyinDatabase.canonicalDomain) }
+                if newStartup != startupBlob { try db.update(newStartup, key: Self.startupKey, domain: startupRecord.domain) }
+                if let newSettings, let settingsBlob, newSettings != settingsBlob { try db.update(newSettings, key: Self.settingsKey, domain: settingsRecord?.domain ?? DouyinDatabase.canonicalDomain) }
                 let expectedGroup = newGroup ?? groupBlob
                 let expectedSettings = newSettings ?? settingsBlob
                 guard (try db.findRecord(Self.groupKey, allowsPlaceholder: true)?.data) == expectedGroup,
