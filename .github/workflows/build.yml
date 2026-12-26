@@ -20,7 +20,7 @@ jobs:
   build:
     name: Build unsigned + ad-hoc IPA
     # 工程要求 iOS 26 SDK（project.yml deploymentTarget iOS 26.0），需带 Xcode 26 的 runner。
-    runs-on: macos-26
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
