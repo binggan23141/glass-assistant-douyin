@@ -294,6 +294,22 @@ struct DouyinGlassStore {
         return lines.joined(separator: "\n")
     }
 
+    private func hexWindow(_ data: Data, from start: Int, count: Int) -> String {
+        let lower = max(data.startIndex, start)
+        let upper = min(data.endIndex, start + count)
+        guard lower < upper else { return GL("（越界）") }
+        var lines: [String] = []
+        var offset = lower
+        while offset < upper {
+            let end = min(offset + 32, upper)
+            var hex = ""
+            for index in offset..<end { hex += String(format: "%02x ", data[index]) }
+            lines.append(String(format: "%06llx: ", UInt64(offset - data.startIndex)) + hex)
+            offset = end
+        }
+        return lines.joined(separator: "\n")
+    }
+
     private func rocksReport(root: String) -> String {
         let fm = FileManager.default
         let dir = URL(fileURLWithPath: root).appendingPathComponent("Library/AWEStorage/rocksdb").path
@@ -326,11 +342,22 @@ struct DouyinGlassStore {
                         return "."
                     }.joined()
                     parts.append("  [\(keyword)] \(preview)")
+                    if keyword == "persistDataKey" || keyword == "abtest" {
+                        let domainNeedle = Data("com.aweme.AWEStorage.foundation".utf8)
+                        var hexStart = finding.lowerBound - 96
+                        if let domainRange = data.range(of: domainNeedle, options: [], in: max(data.startIndex, finding.lowerBound - 240)..<finding.lowerBound) {
+                            hexStart = domainRange.lowerBound - 32
+                        }
+                        parts.append("  HEX @\(String(format: "%06llx", UInt64(max(data.startIndex, hexStart) - data.startIndex))):\n" + hexWindow(data, from: hexStart, count: 240))
+                        if let bplist = data.range(of: Data("bplist00".utf8), options: [], in: finding.upperBound..<min(data.endIndex, finding.upperBound + 300)) {
+                            parts.append("  BPLIST @\(String(format: "%06llx", UInt64(bplist.lowerBound - data.startIndex))):\n" + hexWindow(data, from: bplist.lowerBound - 48, count: 160))
+                        }
+                    }
                     search = finding.upperBound
                 }
             }
             if !parts.isEmpty {
-                lines.append("### \(name) size=\(size)")
+                lines.append("### \(name) size=0x\(String(size, radix: 16))")
                 lines.append(contentsOf: parts.prefix(8))
                 used += 1
             }
