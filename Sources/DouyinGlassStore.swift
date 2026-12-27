@@ -275,6 +275,69 @@ struct DouyinGlassStore {
         return .inconsistent
     }
 
+    private func plistKeysReport(root: String) -> String {
+        let path = URL(fileURLWithPath: root).appendingPathComponent("Library/Preferences/com.ss.iphone.ugc.Aweme.plist").path
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
+              let dict = plist as? [String: Any] else { return GL("Aweme.plist：读取失败") }
+        let keys = dict.keys.sorted()
+        let interesting = keys.filter { key in
+            let lower = key.lowercased()
+            return lower.contains("abtest") || lower.contains("ab_test") || lower.contains("experiment") || lower.contains("expt") || lower.contains("glass") || lower.contains("liquid") || lower.contains("setting") || lower.contains("config")
+        }
+        var lines = [GL("Aweme.plist 键数：\(keys.count)"), GL("相关键：") + (interesting.isEmpty ? GL("无") : interesting.prefix(30).joined(separator: ", "))]
+        for key in interesting.prefix(12) {
+            var desc = String(describing: dict[key] ?? "")
+            if desc.count > 400 { desc = String(desc.prefix(400)) + GL("…") }
+            lines.append("\(key) = \(desc)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func rocksReport(root: String) -> String {
+        let fm = FileManager.default
+        let dir = URL(fileURLWithPath: root).appendingPathComponent("Library/AWEStorage/rocksdb").path
+        guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return GL("rocksdb：（无）") }
+        let keywords = ["persistDataKey", "aiDouyinEnable", "liquid_glass", "liquidGlass", "abtest", "gurd_cache"]
+        var lines: [String] = []
+        var used = 0
+        for name in names.sorted() {
+            if used >= 10 { break }
+            let full = dir + "/" + name
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: full, isDirectory: &isDir), !isDir.boolValue else { continue }
+            let size = ((try? fm.attributesOfItem(atPath: full))?[.size] as? NSNumber)?.int64Value ?? 0
+            guard size > 0, size <= 16 * 1024 * 1024 else {
+                if size > 16 * 1024 * 1024 { lines.append("\(name) size=\(size) skip") }
+                continue
+            }
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: full), options: .mappedIfSafe) else { continue }
+            var parts: [String] = []
+            for keyword in keywords {
+                let needle = Data(keyword.utf8)
+                var search = data.startIndex
+                var count = 0
+                while count < 2, let finding = data.range(of: needle, options: [], in: search..<data.endIndex) {
+                    count += 1
+                    let start = max(data.startIndex, finding.lowerBound - 120)
+                    let end = min(data.endIndex, finding.upperBound + 420)
+                    let preview = data[start..<end].map { byte -> String in
+                        if byte >= 32 && byte < 127 { return String(UnicodeScalar(byte)) }
+                        return "."
+                    }.joined()
+                    parts.append("  [\(keyword)] \(preview)")
+                    search = finding.upperBound
+                }
+            }
+            if !parts.isEmpty {
+                lines.append("### \(name) size=\(size)")
+                lines.append(contentsOf: parts.prefix(8))
+                used += 1
+            }
+        }
+        return lines.isEmpty ? GL("rocksdb：无命中") : lines.joined(separator: "\n")
+    }
+
     private func storageReport(root: String) -> String {
         let fm = FileManager.default
         func size(_ path: String) -> Int64 {
@@ -352,7 +415,7 @@ struct DouyinGlassStore {
                 startupBlob = try db.read(Self.startupKey)
             } catch {
                 let info = (try? db.diagnostics()) ?? GL("数据库诊断读取失败。")
-                throw douyinError(error.localizedDescription + "\n" + info + "\n" + storageReport(root: root))
+                throw douyinError(error.localizedDescription + "\n" + info + "\n" + storageReport(root: root) + "\n" + plistKeysReport(root: root) + "\n" + rocksReport(root: root))
             }
             let startup = try state(startupBlob)
             let startupFlags = flags(startup)
