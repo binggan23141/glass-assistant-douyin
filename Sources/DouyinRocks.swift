@@ -435,7 +435,7 @@ enum DouyinRocks {
 
     /// 追加后回读：确认 WAL 可完整解析、且我们写入的值是当前最新值。
     static func verify(root: String, value: Data) -> Bool {
-        guard let current = try? currentValue(root: root) else { return false }
+        guard let current = (try? currentValue(root: root)) ?? nil else { return false }
         return current.value == value
     }
 }
