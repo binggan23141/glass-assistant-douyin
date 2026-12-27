@@ -2,7 +2,7 @@ import Foundation
 import CoreFoundation
 import Darwin
 
-private func douyinError(_ text: String) -> NSError {
+func douyinError(_ text: String) -> NSError {
     NSError(domain: "DouyinGlass", code: 1, userInfo: [NSLocalizedDescriptionKey: text])
 }
 
@@ -436,6 +436,7 @@ struct DouyinGlassStore {
 
     func inspect(container: String) throws -> DouyinSnapshot {
         try access(container) { root in
+            if let rocks = try rocksInspect(root: root) { return rocks }
             let db = try DouyinDatabase(path(root, Self.dbPath).path, write: false)
             let startupBlob: Data
             do {
@@ -489,8 +490,64 @@ struct DouyinGlassStore {
         }
     }
 
+    /// RocksDB 路径（抖音 41.x）：读 blob/WAL 里的 persistDataKey。
+    private func rocksInspect(root: String) throws -> DouyinSnapshot? {
+        guard let current = try DouyinRocks.currentValue(root: root) else { return nil }
+        let payload = DouyinRocks.archivePayload(current.value)
+        let startup: [AnyHashable: Any]
+        do {
+            startup = try state(payload)
+        } catch {
+            let head = payload.prefix(16).map { String(format: "%02x", $0) }.joined()
+            throw douyinError(GL("RocksDB 配置解析失败（来源 ") + current.source + GL("，") + String(current.value.count)
+                              + GL(" 字节，头部 ") + head + GL("）：") + error.localizedDescription)
+        }
+        let startupFlags = flags(startup)
+        return DouyinSnapshot(container: root,
+                              encoding: startup["encoding"] as? String ?? "bplist",
+                              flags: startupFlags,
+                              enabled: isEnabled(startupFlags),
+                              cacheReady: true,
+                              canRestore: DouyinRocks.baselineExists(backupRoot: backupRoot, root: root),
+                              usesStartupSnapshotOnly: true,
+                              cacheMode: .cleared,
+                              antiReset: false)
+    }
+
+    /// RocksDB 路径写入：往当前 WAL 追加一个 WriteBatch，不改 SST / blob / MANIFEST。
+    private func rocksChange(root: String, current: DouyinRocks.Current, operation: Operation) throws -> String {
+        let archive = DouyinRocks.archivePayload(current.value)
+        switch operation {
+        case .restore:
+            guard let baseline = DouyinRocks.loadBaseline(backupRoot: backupRoot, root: root) else {
+                throw douyinError(GL("当前抖音安装还没有 RocksDB 原始设置备份。"))
+            }
+            if baseline == current.value { return GL("已经是原始设置。") }
+            try DouyinRocks.appendBatch(root: root, value: baseline, cfId: current.cfId)
+            guard DouyinRocks.verify(root: root, value: baseline) else {
+                throw douyinError(GL("抖音 RocksDB 回读校验失败。"))
+            }
+            return GL("已恢复抖音 RocksDB 原始设置，请重新启动抖音。")
+        case .setEnabled(let enabled):
+            if DouyinRocks.loadBaseline(backupRoot: backupRoot, root: root) == nil {
+                try DouyinRocks.saveBaseline(backupRoot: backupRoot, root: root, value: current.value)
+            }
+            let patched = try DouyinCodec.patchBlob(archive, enabled: enabled, original: nil)
+            let target = DouyinRocks.wrapPayload(patched, like: current.value)
+            if target == current.value { return enabled ? GL("液态玻璃底栏已开启。") : GL("液态玻璃底栏已关闭。") }
+            try DouyinRocks.appendBatch(root: root, value: target, cfId: current.cfId)
+            guard DouyinRocks.verify(root: root, value: target) else {
+                throw douyinError(GL("抖音 RocksDB 回读校验失败。"))
+            }
+            return enabled ? GL("已写入抖音 RocksDB 配置，请重新启动抖音。") : GL("已关闭液态玻璃底栏，请重新启动抖音。")
+        }
+    }
+
     func change(container: String, operation: Operation) throws -> String {
         try access(container) { root in
+            if let current = try DouyinRocks.currentValue(root: root) {
+                return try rocksChange(root: root, current: current, operation: operation)
+            }
             let db = try DouyinDatabase(path(root, Self.dbPath).path, write: true)
             let chunkURL = path(root, Self.cachePath + Self.chunkName)
             let metaURL = path(root, Self.cachePath + "__metadata")
@@ -638,6 +695,9 @@ struct DouyinGlassStore {
 
     func setAntiReset(container: String, enabled: Bool) throws -> String {
         try access(container) { root in
+            if DouyinRocks.containsRecord(root: root) {
+                throw douyinError(GL("抖音 41.x 的配置在 RocksDB 中，暂不支持防还原。"))
+            }
             let db = try DouyinDatabase(path(root, Self.dbPath).path, write: true)
             let before = try db.guardDefinitions()
             let backup = directory(root).appendingPathComponent("Guard-" + UUID().uuidString)
