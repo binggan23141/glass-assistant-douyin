@@ -110,10 +110,28 @@ private final class DouyinDatabase {
               sqlite3_changes(handle) == 1 else { throw failure() }
     }
 
-    /// 找不到 AB 记录时给出的只读诊断：总行数、域分布、疑似 AB/设置候选键。
+    /// 找不到 AB 记录时给出的只读诊断：表清单、总行数、域分布、疑似 AB/设置候选键。
     func diagnostics() throws -> String {
         var lines: [String] = []
         var statement: OpaquePointer?
+        var tables: [String] = []
+        if sqlite3_prepare_v2(handle, "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name", -1, &statement, nil) == SQLITE_OK {
+            while sqlite3_step(statement) == SQLITE_ROW {
+                let table = text(statement, 0)
+                var count: Int64 = 0
+                var countStatement: OpaquePointer?
+                let escaped = table.replacingOccurrences(of: "\"", with: "\"\"")
+                if sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM \"\(escaped)\"", -1, &countStatement, nil) == SQLITE_OK,
+                   sqlite3_step(countStatement) == SQLITE_ROW {
+                    count = sqlite3_column_int64(countStatement, 0)
+                }
+                sqlite3_finalize(countStatement)
+                tables.append("\(table):\(count)")
+            }
+        }
+        sqlite3_finalize(statement)
+        statement = nil
+        lines.append(GL("表：") + (tables.isEmpty ? GL("无") : tables.joined(separator: " ")))
         var total = 0
         if sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM UNIFYTABLE", -1, &statement, nil) == SQLITE_OK {
             if sqlite3_step(statement) == SQLITE_ROW { total = Int(sqlite3_column_int64(statement, 0)) }
@@ -257,6 +275,67 @@ struct DouyinGlassStore {
         return .inconsistent
     }
 
+    private func storageReport(root: String) -> String {
+        let fm = FileManager.default
+        func size(_ path: String) -> Int64 {
+            guard let attrs = try? fm.attributesOfItem(atPath: path), let number = attrs[.size] as? NSNumber else { return -1 }
+            return number.int64Value
+        }
+        func list(_ relative: String, limit: Int = 16) -> String {
+            let dir = URL(fileURLWithPath: root).appendingPathComponent(relative).path
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return GL("（无）") }
+            let parts = names.sorted().prefix(limit).map { "\($0)(\(size(dir + "/" + $0)))" }
+            return parts.isEmpty ? GL("（空）") : parts.joined(separator: " ")
+        }
+        var lines: [String] = []
+        lines.append(GL("AWEStorage：") + list("Library/AWEStorage"))
+        lines.append(GL("ab_chunk：") + list("Documents/infra-filestorage/ab_chunk/regular"))
+        lines.append(GL("Preferences：") + list("Library/Preferences", limit: 24))
+        let patterns: [(String, Data)] = [
+            ("aiDouyinEnable", Data("aiDouyinEnable".utf8)),
+            ("liquid_glass", Data("liquid_glass".utf8)),
+            ("liquidGlass", Data("liquidGlass".utf8)),
+            ("persistDataKey", Data("persistDataKey".utf8)),
+            ("groupData", Data("groupData".utf8)),
+            ("abtest", Data("abtest".utf8)),
+            ("experiment", Data("experiment".utf8)),
+            ("TTKLibra", Data("TTKLibra".utf8)),
+            ("gurd_cache", Data("gurd_cache".utf8))
+        ]
+        let roots = ["Library/AWEStorage", "Library/Preferences", "Library/Application Support", "Documents/infra-filestorage", "Documents"]
+        let nameKeywords = ["abtest", "ab_test", "libra", "setting", "config", "expt", "experiment", "groupdata", "gurd", "awestorage", "safe_mode"]
+        var hits: [String] = []
+        var scanned = 0
+        for relative in roots {
+            let base = URL(fileURLWithPath: root).appendingPathComponent(relative).path
+            guard let enumerator = fm.enumerator(atPath: base) else { continue }
+            var steps = 0
+            while let rel = enumerator.nextObject() as? String {
+                steps += 1
+                if steps > 3000 || scanned >= 500 || hits.count >= 20 { break }
+                let full = base + "/" + rel
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: full, isDirectory: &isDir), !isDir.boolValue else { continue }
+                let byteCount = size(full)
+                guard byteCount > 0, byteCount <= 4 * 1024 * 1024 else { continue }
+                let lowered = URL(fileURLWithPath: full).lastPathComponent.lowercased()
+                let nameHit = nameKeywords.first { lowered.contains($0) }
+                guard nameHit != nil || relative.contains("AWEStorage") || relative.contains("infra-filestorage") || relative.contains("Preferences") else { continue }
+                scanned += 1
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: full), options: .mappedIfSafe) else { continue }
+                var found: [String] = []
+                for (label, pattern) in patterns where data.range(of: pattern) != nil { found.append(label) }
+                if let nameHit, !found.contains("name:" + nameHit) { found.append("name:" + nameHit) }
+                if !found.isEmpty {
+                    hits.append(relative + "/" + rel + " [" + found.joined(separator: ",") + "]")
+                }
+            }
+            if hits.count >= 20 { break }
+        }
+        lines.append(GL("命中文件：") + (hits.isEmpty ? GL("无") : "\n" + hits.joined(separator: "\n")))
+        return lines.joined(separator: "\n")
+    }
+
     func discover() throws -> String {
         var diagnostic: NSString?
         guard let root = GlassDataContainerForBundleIdentifier(Self.bundle, &diagnostic) else {
@@ -273,7 +352,7 @@ struct DouyinGlassStore {
                 startupBlob = try db.read(Self.startupKey)
             } catch {
                 let info = (try? db.diagnostics()) ?? GL("数据库诊断读取失败。")
-                throw douyinError(error.localizedDescription + "\n" + info)
+                throw douyinError(error.localizedDescription + "\n" + info + "\n" + storageReport(root: root))
             }
             let startup = try state(startupBlob)
             let startupFlags = flags(startup)
