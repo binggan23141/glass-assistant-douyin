@@ -6,6 +6,8 @@ NS_ASSUME_NONNULL_BEGIN
 @interface DouyinCodec : NSObject
 + (NSArray<NSString *> *)glassKeys;
 + (nullable NSDictionary *)blobState:(NSData *)data error:(NSError **)error;
+/// 只读诊断：顶层键数量、前几个键名、四个目标键是否存在。
++ (nullable NSString *)blobInfo:(NSData *)data;
 + (nullable NSData *)patchBlob:(NSData *)data enabled:(BOOL)enabled original:(nullable NSData *)original error:(NSError **)error;
 + (nullable NSDictionary *)chunkObject:(NSData *)data error:(NSError **)error;
 + (nullable NSData *)encodeChunk:(NSDictionary *)object error:(NSError **)error;

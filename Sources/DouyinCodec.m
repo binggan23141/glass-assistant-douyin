@@ -229,6 +229,31 @@ static id DYInputFail(NSError **error, NSInteger code, NSString *message, NSData
 
 @implementation DouyinCodec
 
++ (nullable NSString *)blobInfo:(NSData *)data {
+    NSError *error = nil;
+    DYArchive *archive = [[DYArchive alloc] initWithData:data error:&error];
+    if (!archive) return [NSString stringWithFormat:@"归档解析失败：%@", error.localizedDescription ?: @""];
+    NSDictionary *refs = archive.rootRefs;
+    NSArray *keys = [refs.allKeys sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+        return [(NSString *)a compare:(NSString *)b];
+    }];
+    NSMutableString *sample = [NSMutableString string];
+    NSUInteger limit = MIN(keys.count, 12);
+    for (NSUInteger i = 0; i < limit; i++) {
+        NSString *key = keys[i];
+        NSString *shortKey = key.length > 48 ? [[key substringToIndex:48] stringByAppendingString:@"…"] : key;
+        [sample appendFormat:@"%@; ", shortKey];
+    }
+    NSMutableString *present = [NSMutableString string];
+    for (NSString *name in DYKeys()) {
+        if (refs[name] == nil) { [present appendFormat:@"%@:无 ", name]; continue; }
+        id value = [archive resolve:refs[name]];
+        [present appendFormat:@"%@:%@ ", name, [value class] ? NSStringFromClass([value class]) : @"空"];
+    }
+    return [NSString stringWithFormat:@"归档顶层键=0x%lx 样例=[%@] 目标键=[%@]",
+            (unsigned long)keys.count, sample, present];
+}
+
 + (NSArray<NSString *> *)glassKeys {
     return DYKeys();
 }

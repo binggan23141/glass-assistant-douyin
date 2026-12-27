@@ -446,6 +446,9 @@ enum DouyinRocks {
         return hash
     }
 
+    static func hex(_ value: Int) -> String { "0x" + String(value, radix: 16) }
+    static func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
+
     static func summary(root: String) -> String {
         var lines: [String] = []
         let logs = fileNames(root, suffix: ".log")
@@ -457,20 +460,26 @@ enum DouyinRocks {
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else { continue }
             var state = WalScan()
             scanWAL(data, into: &state)
-            let hit = state.value.map { "seq \(state.valueSequence) len \($0.count)" } ?? "无"
-            lines.append("  WAL \(name) size=\(data.count) batches=\(state.batches) maxSeq=\(state.maxSequence) broken=\(state.broken ? 1 : 0) 命中=\(hit)")
+            let hit = state.value.map { "seq=\(hex(state.valueSequence)) len=\(hex($0.count))" } ?? "无"
+            lines.append("  WAL \(name) size=\(hex(data.count)) batches=\(state.batches) maxSeq=\(hex(state.maxSequence)) broken=\(state.broken ? 1 : 0) 命中=\(hit)")
         }
         for ref in blobs.sorted(by: { $0.fileNumber > $1.fileNumber }) {
-            lines.append("  blob \(ref.file) len=\(ref.valueLength) cf=\(ref.cfId)")
+            lines.append("  blob \(ref.file) len=\(hex(ref.valueLength)) cf=\(ref.cfId)")
         }
         if let current = try? currentValue(root: root) {
-            lines.append("  当前来源=\(current.source) len=\(current.value.count) fp=\(String(format: "%016llx", fingerprint(current.value)))")
+            lines.append("  当前来源=\(current.source) len=\(hex(current.value.count)) fp=\(String(format: "%016llx", fingerprint(current.value)))")
             let payload = archivePayload(current.value)
+            if let info = DouyinCodec.blobInfo(payload) { lines.append("  " + info) }
             if let patched = try? DouyinCodec.patchBlob(payload, enabled: true, original: nil) {
-                lines.append("  重编码长度=\(patched.count) 原值=\(current.value.count) 差=\(patched.count - payload.count)")
+                lines.append("  重编码长度=\(hex(patched.count)) 原值=\(hex(payload.count)) 差=\(hex(patched.count - payload.count)) fp=\(String(format: "%016llx", fingerprint(patched)))")
             }
         }
         return lines.joined(separator: "\n")
+    }
+
+    static func verifyDetail(root: String) -> String {
+        guard let current = (try? currentValue(root: root)) ?? nil else { return "当前值=无" }
+        return "当前来源=\(current.source) len=\(hex(current.value.count)) fp=\(String(format: "%016llx", fingerprint(current.value)))"
     }
 
     /// 追加后回读：确认 WAL 可完整解析、且我们写入的值是当前最新值。

@@ -6,6 +6,7 @@ struct DouyinModuleView: View {
     @State private var showLog = false
     @State private var showConnection = false
     private let tint = DouyinAppModel.tint
+    private var rocksBacked: Bool { !(model.snapshot?.rocksDetail.isEmpty ?? true) }
 
     var body: some View {
         ScrollView {
@@ -33,9 +34,9 @@ struct DouyinModuleView: View {
                     Toggle(isOn: Binding(get: { model.snapshot?.antiReset == true }, set: { value in Task { await model.setAntiReset(value) } })) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(GL("防还原")).font(.headline)
-                            Text(GL("冻结启动快照，其中其他实验也会暂停更新")).font(.caption).foregroundStyle(.secondary)
+                            Text(rocksBacked ? GL("RocksDB 存储下暂不支持防还原") : GL("冻结启动快照，其中其他实验也会暂停更新")).font(.caption).foregroundStyle(.secondary)
                         }
-                    }.disabled(!model.canOperate || (model.snapshot?.enabled != true && model.snapshot?.antiReset != true))
+                    }.disabled(rocksBacked || !model.canOperate || (model.snapshot?.enabled != true && model.snapshot?.antiReset != true))
                     Button { Task { await model.restoreOriginal() } } label: {
                         Label(GL("恢复原始设置"), systemImage: "arrow.uturn.backward").font(.footnote).frame(maxWidth: .infinity)
                     }.buttonStyle(.borderless).disabled(!model.canOperate || (model.snapshot?.canRestore != true && model.snapshot?.antiReset != true)).padding(.top, 5)
