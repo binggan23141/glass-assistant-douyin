@@ -590,6 +590,72 @@ enum DouyinRocks {
         return "\(relative) size=\(hex(data.count))\n  hex=\(head)\n  txt=\(text)"
     }
 
+
+    static func countOccurrences(_ data: Data, of needle: String) -> Int {
+        var count = 0
+        var search = data.startIndex
+        let pattern = Data(needle.utf8)
+        while count < 100, let range = data.range(of: pattern, options: [], in: search..<data.endIndex) {
+            count += 1
+            search = range.upperBound
+        }
+        return count
+    }
+
+    /// 探针：服务器 settings 类记录与 GoldenHouse 缓存。
+    static func settingsProbe(root: String) -> String {
+        let targets = ["aweme.snssdk.com.v1.settings", "aweme.snssdk.com.v1.settings.vids",
+                       "aweme_settings_v3_fp_all", "com.byted.dtm.remote.settings"]
+        var found: [String: (file: String, offset: Int, len: Int)] = [:]
+        for name in fileNames(root, suffix: ".blob") {
+            let path = directoryPath(root) + "/" + name
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
+                  data.count > 62, le32(data, 0) == blobMagic else { continue }
+            var offset = 30
+            let limit = data.count - 32
+            while offset + 32 <= limit {
+                let keyLength = Int(le64(data, offset))
+                let valueLength = Int(le64(data, offset + 8))
+                guard keyLength > 0, keyLength < 8192, valueLength > 0,
+                      offset + 32 + keyLength + valueLength <= limit else { break }
+                let keyStart = offset + 32
+                if let text = String(data: data[keyStart..<(keyStart + keyLength)], encoding: .utf8) {
+                    let last = text.split(separator: "\u{1e}").last.map(String.init) ?? ""
+                    for target in targets where last == target && found[target] == nil {
+                        found[target] = (name, keyStart + keyLength, valueLength)
+                    }
+                }
+                offset = keyStart + keyLength + valueLength
+            }
+        }
+        let key4 = Data("aiDouyinEnableLiquidGlass".utf8)
+        var lines: [String] = []
+        for target in targets {
+            guard let hit = found[target] else { lines.append("\(target): 无"); continue }
+            let path = directoryPath(root) + "/" + hit.file
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
+                  hit.offset + hit.len <= data.count else { continue }
+            let value = data.subdata(in: hit.offset..<(hit.offset + hit.len))
+            let head = value.prefix(16).map { String(format: "%02x", $0) }.joined()
+            let payload = archivePayload(value)
+            var info = "?"
+            if let summary = DouyinCodec.blobInfo(payload) { info = summary }
+            let glass = countOccurrences(value, of: "glass") + countOccurrences(value, of: "liquid")
+            lines.append("\(target): \(hit.file) len=\(hex(value.count)) head=\(head) 含4键=\(value.range(of: key4) != nil ? 1 : 0) glass/liquid=\(glass)\n   \(info)")
+        }
+        let ghPath = "Library/AWEStorage/FilePermanent/AWEGoldenHousePreCacheManager/43/GoldenHouse_cache"
+        lines.append(fileProbe(root: root, relative: ghPath))
+        let ghURL = URL(fileURLWithPath: root).appendingPathComponent(ghPath)
+        if let gh = try? Data(contentsOf: ghURL) {
+            let payload = archivePayload(gh)
+            var info = "?"
+            if let summary = DouyinCodec.blobInfo(payload) { info = summary }
+            let glass = countOccurrences(gh, of: "glass") + countOccurrences(gh, of: "liquid")
+            lines.append("  GH 含4键=\(gh.range(of: key4) != nil ? 1 : 0) glass/liquid=\(glass)\n   \(info)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     static func summary(root: String) -> String {
         var lines: [String] = []
         let logs = fileNames(root, suffix: ".log")
@@ -613,6 +679,7 @@ enum DouyinRocks {
         lines.append("  FilePermanent: " + dirList(root: root, relative: "Library/AWEStorage/FilePermanent"))
         lines.append("  gurd_cache: " + dirList(root: root, relative: "Library/Application Support/gurd_cache"))
         lines.append(fileProbe(root: root, relative: "Library/AWEStorage/FilePermanent/AWEGoldenHousePreCacheManager/43/GoldenHouse_cache"))
+        lines.append("settingsProbe:\n" + settingsProbe(root: root))
         if let current = try? currentValue(root: root) {
             lines.append("  当前来源=\(current.source) len=\(hex(current.value.count)) fp=\(String(format: "%016llx", fingerprint(current.value)))")
             let payload = archivePayload(current.value)
