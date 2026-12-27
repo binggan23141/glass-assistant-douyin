@@ -7,6 +7,9 @@ name: Build
 "on":
   push:
     branches: [main]
+    paths-ignore:
+      - "dylib/**"
+      - ".github/workflows/build-dylib.yml"
   workflow_dispatch:
 
 permissions:

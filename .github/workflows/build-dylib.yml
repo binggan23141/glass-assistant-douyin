@@ -1,0 +1,57 @@
+# 抖音液态玻璃注入 dylib：arm64 + arm64e 双架构，无签名。
+# 产物交给轻松签/全能签等工具注入抖音后重签安装。
+name: Build dylib
+
+"on":
+  push:
+    paths:
+      - "dylib/**"
+      - ".github/workflows/build-dylib.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-dylib-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build DyLiquidGlass dylib
+    runs-on: macos-26-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          set -euo pipefail
+          xcode_app="$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)"
+          echo "Selected: $xcode_app"
+          sudo xcode-select -s "$xcode_app/Contents/Developer"
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Build dylib (arm64 + arm64e)
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          xcrun --sdk iphoneos clang -arch arm64 -dynamiclib -fobjc-arc \
+            -mios-version-min=15.0 -O2 -o dist/DyLiquidGlass-arm64.dylib \
+            dylib/DyLiquidGlass.m -framework Foundation -framework UIKit
+          xcrun --sdk iphoneos clang -arch arm64e -dynamiclib -fobjc-arc \
+            -mios-version-min=15.0 -O2 -o dist/DyLiquidGlass-arm64e.dylib \
+            dylib/DyLiquidGlass.m -framework Foundation -framework UIKit
+          xcrun lipo -create dist/DyLiquidGlass-arm64.dylib dist/DyLiquidGlass-arm64e.dylib \
+            -output dist/DyLiquidGlass.dylib
+          xcrun lipo -info dist/DyLiquidGlass.dylib
+          file dist/DyLiquidGlass.dylib
+          ls -lh dist/
+          shasum -a 256 dist/DyLiquidGlass.dylib
+
+      - name: Upload dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: DyLiquidGlass-dylib
+          path: dist/DyLiquidGlass.dylib
+          if-no-files-found: error
