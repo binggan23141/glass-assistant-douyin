@@ -37,6 +37,7 @@ final class DouyinAppModel: ObservableObject {
         if let state = reply.snapshot {
             append(GL("抖音：启动配置") + (state.enabled ? GL("已开启。") : GL("未开启。")) + GL("编码：") + state.encoding + GL("；辅助缓存状态：") + state.cacheMode.rawValue + "。")
             if !state.cacheReady { append(GL("启动开关与辅助缓存分别显示；缓存尚未同步，不等于底栏开关已关闭。")) }
+            if !state.rocksDetail.isEmpty { append(state.rocksDetail) }
         }
     }
 

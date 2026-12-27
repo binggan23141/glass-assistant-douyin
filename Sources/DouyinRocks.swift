@@ -433,6 +433,46 @@ enum DouyinRocks {
         return out
     }
 
+
+    // MARK: - 诊断摘要
+
+    static func fingerprint(_ value: Data) -> UInt64 {
+        var hash: UInt64 = 0xcbf29ce484222325
+        let head = min(value.count, 4096)
+        for i in 0..<head { hash = (hash ^ UInt64(value[i])) &* 0x100000001b3 }
+        if value.count > 8192 {
+            for i in (value.count - 4096)..<value.count { hash = (hash ^ UInt64(value[i])) &* 0x100000001b3 }
+        }
+        return hash
+    }
+
+    static func summary(root: String) -> String {
+        var lines: [String] = []
+        let logs = fileNames(root, suffix: ".log")
+        let blobs = blobRefs(root)
+        let sst = fileNames(root, suffix: ".sst")
+        lines.append("RocksDB：log \(logs.count) 个 / sst \(sst.count) 个 / blob 命中 \(blobs.count) 条")
+        for name in logs {
+            let path = directoryPath(root) + "/" + name
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else { continue }
+            var state = WalScan()
+            scanWAL(data, into: &state)
+            let hit = state.value.map { "seq \(state.valueSequence) len \($0.count)" } ?? "无"
+            lines.append("  WAL \(name) size=\(data.count) batches=\(state.batches) maxSeq=\(state.maxSequence) broken=\(state.broken ? 1 : 0) 命中=\(hit)")
+        }
+        for ref in blobs.sorted(by: { $0.fileNumber > $1.fileNumber }) {
+            lines.append("  blob \(ref.file) len=\(ref.valueLength) cf=\(ref.cfId)")
+        }
+        if let current = try? currentValue(root: root) {
+            lines.append("  当前来源=\(current.source) len=\(current.value.count) fp=\(String(format: "%016llx", fingerprint(current.value)))")
+            let payload = archivePayload(current.value)
+            if let patched = try? DouyinCodec.patchBlob(payload, enabled: true, original: nil) {
+                lines.append("  重编码长度=\(patched.count) 原值=\(current.value.count) 差=\(patched.count - payload.count)")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
     /// 追加后回读：确认 WAL 可完整解析、且我们写入的值是当前最新值。
     static func verify(root: String, value: Data) -> Bool {
         guard let current = (try? currentValue(root: root)) ?? nil else { return false }

@@ -18,6 +18,7 @@ struct DouyinSnapshot: Sendable {
     let usesStartupSnapshotOnly: Bool
     let cacheMode: DouyinCacheMode
     var antiReset = false
+    var rocksDetail = ""
 }
 
 private struct DouyinRecord: Equatable {
@@ -511,7 +512,8 @@ struct DouyinGlassStore {
                               canRestore: DouyinRocks.baselineExists(backupRoot: backupRoot, root: root),
                               usesStartupSnapshotOnly: true,
                               cacheMode: .cleared,
-                              antiReset: false)
+                              antiReset: false,
+                              rocksDetail: DouyinRocks.summary(root: root))
     }
 
     /// RocksDB 路径写入：往当前 WAL 追加一个 WriteBatch，不改 SST / blob / MANIFEST。
@@ -539,7 +541,8 @@ struct DouyinGlassStore {
             guard DouyinRocks.verify(root: root, value: target) else {
                 throw douyinError(GL("抖音 RocksDB 回读校验失败。"))
             }
-            return enabled ? GL("已写入抖音 RocksDB 配置，请重新启动抖音。") : GL("已关闭液态玻璃底栏，请重新启动抖音。")
+            let source = (try? DouyinRocks.currentValue(root: root))?.source ?? ""
+            return enabled ? GL("已写入抖音 RocksDB 配置（") + source + GL("），请重新启动抖音。") : GL("已关闭液态玻璃底栏（") + source + GL("），请重新启动抖音。")
         }
     }
 
