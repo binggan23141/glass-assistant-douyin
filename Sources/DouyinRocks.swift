@@ -513,6 +513,83 @@ enum DouyinRocks {
         return sorted.prefix(48).joined(separator: " | ") + (sorted.count > 48 ? " | …共\(sorted.count)个" : "")
     }
 
+
+    /// 每个 blob 代际中四个键的值（1=true 0=false）。
+    static func blobStates(root: String) -> String {
+        var lines: [String] = []
+        for ref in blobRefs(root).sorted(by: { $0.fileNumber > $1.fileNumber }) {
+            guard let value = try? blobValue(root, ref) else { continue }
+            let payload = archivePayload(value)
+            var bits = "?"
+            if let state = (try? DouyinCodec.blobState(payload)) as? [AnyHashable: Any] {
+                let names = ["aiDouyinEnableLiquidGlass", "aiDouyinEnableFakeLiquidGlass",
+                             "aiDouyinEnableLiquidGlassHighDynamic", "aiDouyinEnableHighDynamicAnimationOnLiquidGlass"]
+                bits = names.map { (state[$0] as? Bool) == true ? "1" : "0" }.joined()
+            }
+            lines.append("  blob \(ref.file) len=\(hex(ref.valueLength)) keys=\(bits) fp=\(String(format: "%016llx", fingerprint(value)))")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// blob 记录里包含配置关键词的完整键名。
+    static func interestingBlobKeys(root: String) -> String {
+        var names = Set<String>()
+        let keywords = ["abtest", "setting", "libra", "experiment", "gurd", "golden", "liquid", "glass", "snssdk", "combo"]
+        for name in fileNames(root, suffix: ".blob") {
+            let path = directoryPath(root) + "/" + name
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
+                  data.count > 62, le32(data, 0) == blobMagic else { continue }
+            var offset = 30
+            let limit = data.count - 32
+            var count = 0
+            while offset + 32 <= limit && count < 30000 {
+                let keyLength = Int(le64(data, offset))
+                let valueLength = Int(le64(data, offset + 8))
+                guard keyLength > 0, keyLength < 8192, valueLength > 0,
+                      offset + 32 + keyLength + valueLength <= limit else { break }
+                let keyStart = offset + 32
+                if names.count < 100, let text = String(data: data[keyStart..<(keyStart + keyLength)], encoding: .utf8) {
+                    let lower = text.lowercased()
+                    if keywords.contains(where: { lower.contains($0) }) {
+                        names.insert(String(text.prefix(140)))
+                    }
+                }
+                offset = keyStart + keyLength + valueLength
+                count += 1
+            }
+        }
+        let sorted = names.sorted()
+        return sorted.isEmpty ? "无" : sorted.prefix(30).joined(separator: "\n  ")
+    }
+
+    /// 目录递归清单（最多 limit 个文件）。
+    static func dirList(root: String, relative: String, limit: Int = 40) -> String {
+        let dir = root + "/" + relative
+        guard let enumerator = FileManager.default.enumerator(atPath: dir) else { return "无" }
+        var parts: [String] = []
+        var shown = 0
+        while let rel = enumerator.nextObject() as? String, shown < limit {
+            let full = dir + "/" + rel
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: full, isDirectory: &isDir), !isDir.boolValue else { continue }
+            let size = ((try? FileManager.default.attributesOfItem(atPath: full))?[.size] as? NSNumber)?.int64Value ?? -1
+            parts.append("\(rel)(\(size))")
+            shown += 1
+        }
+        return parts.isEmpty ? "空" : parts.joined(separator: " ")
+    }
+
+    /// 单个文件头部十六进制/可读字符探针。
+    static func fileProbe(root: String, relative: String) -> String {
+        let url = URL(fileURLWithPath: root).appendingPathComponent(relative)
+        guard let data = try? Data(contentsOf: url) else { return relative + "：无" }
+        let head = data.prefix(48).map { String(format: "%02x", $0) }.joined()
+        let text = data.prefix(48).map { (byte: UInt8) -> String in
+            byte >= 32 && byte < 127 ? String(UnicodeScalar(byte)) : "."
+        }.joined()
+        return "\(relative) size=\(hex(data.count))\n  hex=\(head)\n  txt=\(text)"
+    }
+
     static func summary(root: String) -> String {
         var lines: [String] = []
         let logs = fileNames(root, suffix: ".log")
@@ -531,6 +608,11 @@ enum DouyinRocks {
             lines.append("  blob \(ref.file) len=\(hex(ref.valueLength)) cf=\(ref.cfId)")
         }
         lines.append("  blob键名: " + blobKeyNames(root: root))
+        lines.append("  blob代际状态:\n" + blobStates(root: root))
+        lines.append("  配置类完整键:\n  " + interestingBlobKeys(root: root))
+        lines.append("  FilePermanent: " + dirList(root: root, relative: "Library/AWEStorage/FilePermanent"))
+        lines.append("  gurd_cache: " + dirList(root: root, relative: "Library/Application Support/gurd_cache"))
+        lines.append(fileProbe(root: root, relative: "Library/AWEStorage/FilePermanent/AWEGoldenHousePreCacheManager/43/GoldenHouse_cache"))
         if let current = try? currentValue(root: root) {
             lines.append("  当前来源=\(current.source) len=\(hex(current.value.count)) fp=\(String(format: "%016llx", fingerprint(current.value)))")
             let payload = archivePayload(current.value)
