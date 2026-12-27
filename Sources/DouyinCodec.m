@@ -244,14 +244,23 @@ static id DYInputFail(NSError **error, NSInteger code, NSString *message, NSData
         NSString *shortKey = key.length > 48 ? [[key substringToIndex:48] stringByAppendingString:@"…"] : key;
         [sample appendFormat:@"%@; ", shortKey];
     }
+    NSMutableString *sampleClasses = [NSMutableString string];
+    NSUInteger shown = 0;
+    for (NSString *key in keys) {
+        if (shown >= 6) break;
+        id value = [archive resolve:refs[key]];
+        NSString *shortKey = key.length > 28 ? [[key substringToIndex:28] stringByAppendingString:@"…"] : key;
+        [sampleClasses appendFormat:@"%@:%@; ", shortKey, value ? NSStringFromClass([value class]) : @"空"];
+        shown++;
+    }
     NSMutableString *present = [NSMutableString string];
     for (NSString *name in DYKeys()) {
         if (refs[name] == nil) { [present appendFormat:@"%@:无 ", name]; continue; }
         id value = [archive resolve:refs[name]];
         [present appendFormat:@"%@:%@ ", name, [value class] ? NSStringFromClass([value class]) : @"空"];
     }
-    return [NSString stringWithFormat:@"归档顶层键=0x%lx 样例=[%@] 目标键=[%@]",
-            (unsigned long)keys.count, sample, present];
+    return [NSString stringWithFormat:@"归档顶层键=0x%lx 样例=[%@] 值类型=[%@] 目标键=[%@]",
+            (unsigned long)keys.count, sample, sampleClasses, present];
 }
 
 + (NSArray<NSString *> *)glassKeys {

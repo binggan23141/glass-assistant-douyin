@@ -481,6 +481,38 @@ enum DouyinRocks {
         return parts.isEmpty ? "无 log 文件" : parts.joined(separator: " | ")
     }
 
+
+    /// 列出 blob 记录里出现的 AWEStorage 键名（只读诊断，最多 40 个）。
+    static func blobKeyNames(root: String) -> String {
+        var names = Set<String>()
+        for name in fileNames(root, suffix: ".blob") {
+            let path = directoryPath(root) + "/" + name
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
+                  data.count > 62, le32(data, 0) == blobMagic else { continue }
+            var offset = 30
+            let limit = data.count - 32
+            var count = 0
+            while offset + 32 <= limit && count < 20000 {
+                let keyLength = Int(le64(data, offset))
+                let valueLength = Int(le64(data, offset + 8))
+                guard keyLength > 0, keyLength < 8192, valueLength > 0,
+                      offset + 32 + keyLength + valueLength <= limit else { break }
+                let keyStart = offset + 32
+                if names.count < 400 {
+                    let slice = data[keyStart..<(keyStart + keyLength)]
+                    if let text = String(data: slice, encoding: .utf8) {
+                        let short = text.split(separator: "\u{1e}").last.map(String.init) ?? text
+                        names.insert(String(short.prefix(64)))
+                    }
+                }
+                offset = keyStart + keyLength + valueLength
+                count += 1
+            }
+        }
+        let sorted = names.sorted()
+        return sorted.prefix(48).joined(separator: " | ") + (sorted.count > 48 ? " | …共\(sorted.count)个" : "")
+    }
+
     static func summary(root: String) -> String {
         var lines: [String] = []
         let logs = fileNames(root, suffix: ".log")
@@ -498,6 +530,7 @@ enum DouyinRocks {
         for ref in blobs.sorted(by: { $0.fileNumber > $1.fileNumber }) {
             lines.append("  blob \(ref.file) len=\(hex(ref.valueLength)) cf=\(ref.cfId)")
         }
+        lines.append("  blob键名: " + blobKeyNames(root: root))
         if let current = try? currentValue(root: root) {
             lines.append("  当前来源=\(current.source) len=\(hex(current.value.count)) fp=\(String(format: "%016llx", fingerprint(current.value)))")
             let payload = archivePayload(current.value)
