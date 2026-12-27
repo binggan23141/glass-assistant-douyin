@@ -338,8 +338,12 @@ enum DouyinRocks {
 
     // MARK: - 向 WAL 追加 WriteBatch
 
-    @discardableResult
-    static func appendBatch(root: String, value: Data, cfId: UInt32) throws -> UInt64 {
+    struct AppendReport {
+        let sequence: UInt64
+        let report: String
+    }
+
+    static func appendBatch(root: String, value: Data, cfId: UInt32) throws -> AppendReport {
         let logs = fileNames(root, suffix: ".log")
         guard let lastLog = logs.last, let lastNumber = fileNumber(lastLog) else {
             throw douyinError(GL("RocksDB 没有找到 WAL 文件，未修改。"))
@@ -422,7 +426,7 @@ enum DouyinRocks {
         if let protection = attributes?[.protectionKey] { keep[.protectionKey] = protection }
         #endif
         try? FileManager.default.setAttributes(keep, ofItemAtPath: path)
-        return sequence
+        return AppendReport(sequence: sequence, report: walReport(root: root))
     }
 
     static func varintBytes(_ value: UInt32) -> [UInt8] {
@@ -448,6 +452,20 @@ enum DouyinRocks {
 
     static func hex(_ value: Int) -> String { "0x" + String(value, radix: 16) }
     static func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
+
+    static func walReport(root: String) -> String {
+        var parts: [String] = []
+        for name in fileNames(root, suffix: ".log") {
+            let path = directoryPath(root) + "/" + name
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else { continue }
+            var state = WalScan()
+            scanWAL(data, into: &state)
+            let hit = state.value.map { "seq=\(hex(state.valueSequence)) len=\(hex($0.count))" } ?? "无"
+            let t0 = data.count > 6 ? Int(data[6]) : -1
+            parts.append("\(name) size=\(hex(data.count)) batches=\(state.batches) maxSeq=\(hex(state.maxSequence)) broken=\(state.broken ? 1 : 0) t0=\(t0) 命中=\(hit)")
+        }
+        return parts.isEmpty ? "无 log 文件" : parts.joined(separator: " | ")
+    }
 
     static func summary(root: String) -> String {
         var lines: [String] = []

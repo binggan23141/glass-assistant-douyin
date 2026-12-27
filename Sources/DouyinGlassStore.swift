@@ -525,9 +525,10 @@ struct DouyinGlassStore {
                 throw douyinError(GL("当前抖音安装还没有 RocksDB 原始设置备份。"))
             }
             if baseline == current.value { return GL("已经是原始设置。") }
-            try DouyinRocks.appendBatch(root: root, value: baseline, cfId: current.cfId)
+            let appended = try DouyinRocks.appendBatch(root: root, value: baseline, cfId: current.cfId)
             guard DouyinRocks.verify(root: root, value: baseline) else {
-                throw douyinError(GL("抖音 RocksDB 回读校验失败：") + DouyinRocks.verifyDetail(root: root))
+                throw douyinError(GL("抖音 RocksDB 回读校验失败：") + DouyinRocks.verifyDetail(root: root)
+                                  + GL("；写入后 ") + appended.report)
             }
             return GL("已恢复抖音 RocksDB 原始设置，请重新启动抖音。")
         case .setEnabled(let enabled):
@@ -537,16 +538,19 @@ struct DouyinGlassStore {
             let patched = try DouyinCodec.patchBlob(archive, enabled: enabled, original: nil)
             let target = DouyinRocks.wrapPayload(patched, like: current.value)
             if target == current.value { return enabled ? GL("液态玻璃底栏已开启。") : GL("液态玻璃底栏已关闭。") }
-            try DouyinRocks.appendBatch(root: root, value: target, cfId: current.cfId)
+            var appended = try DouyinRocks.appendBatch(root: root, value: target, cfId: current.cfId)
+            if !DouyinRocks.verify(root: root, value: target) {
+                appended = try DouyinRocks.appendBatch(root: root, value: target, cfId: current.cfId)
+            }
             guard DouyinRocks.verify(root: root, value: target) else {
                 throw douyinError(GL("抖音 RocksDB 回读校验失败：期望 len ") + DouyinRocks.hex(target.count)
                                   + " fp " + String(format: "%016llx", DouyinRocks.fingerprint(target)) + GL("，")
-                                  + DouyinRocks.verifyDetail(root: root))
+                                  + DouyinRocks.verifyDetail(root: root) + GL("；写入后 ") + appended.report)
             }
             let source = (try? DouyinRocks.currentValue(root: root))?.source ?? ""
             let targetInfo = "len " + DouyinRocks.hex(target.count) + " fp " + String(format: "%016llx", DouyinRocks.fingerprint(target))
-            return enabled ? GL("已写入抖音 RocksDB 配置（") + source + GL("，") + targetInfo + GL("），请重新启动抖音。")
-                : GL("已关闭液态玻璃底栏（") + source + GL("，") + targetInfo + GL("），请重新启动抖音。")
+            return enabled ? GL("已写入抖音 RocksDB 配置（") + source + GL("，") + targetInfo + GL("；") + appended.report + GL("），请重新启动抖音。")
+                : GL("已关闭液态玻璃底栏（") + source + GL("，") + targetInfo + GL("；") + appended.report + GL("），请重新启动抖音。")
         }
     }
 
