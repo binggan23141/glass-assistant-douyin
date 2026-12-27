@@ -41,11 +41,12 @@ private final class DouyinDatabase {
     func exec(_ sql: String) throws {
         guard sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK else { throw failure() }
     }
-    private func text(_ st: OpaquePointer, _ col: Int32) -> String {
-        guard let pointer = sqlite3_column_text(st, col) else { return "" }
+    private func text(_ st: OpaquePointer?, _ col: Int32) -> String {
+        guard let st, let pointer = sqlite3_column_text(st, col) else { return "" }
         return String(cString: pointer)
     }
-    private func blob(_ st: OpaquePointer, _ col: Int32, key: String, type: Int64, allowsPlaceholder: Bool) throws -> Data? {
+    private func blob(_ st: OpaquePointer?, _ col: Int32, key: String, type: Int64, allowsPlaceholder: Bool) throws -> Data? {
+        guard let st else { throw failure() }
         let columnType = sqlite3_column_type(st, col)
         if allowsPlaceholder && type == 0 && columnType == SQLITE_NULL {
             // 抖音/TikTok 可将 Libra 缓存迁移到 chunk，留下 TYPE=0、DATA=NULL 的占位记录。
