@@ -303,7 +303,7 @@ struct DouyinGlassStore {
             ("gurd_cache", Data("gurd_cache".utf8))
         ]
         let roots = ["Library/AWEStorage", "Library/Preferences", "Library/Application Support", "Documents/infra-filestorage", "Documents"]
-        let nameKeywords = ["abtest", "ab_test", "libra", "setting", "config", "expt", "experiment", "groupdata", "gurd", "awestorage", "safe_mode"]
+        let nameKeywords = ["abtest", "ab_test", "libra", "expt", "experiment", "groupdata", "gurd", "awestorage", "safe_mode", "mmkv", "mmexpt"]
         var hits: [String] = []
         var scanned = 0
         for relative in roots {
