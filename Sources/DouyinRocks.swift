@@ -41,6 +41,7 @@ enum DouyinRocks {
         var valueSequence: UInt64 = 0
         var cfId: UInt32 = 0
         var broken = false
+        var lastEnd = 0
     }
 
     // MARK: - 文件列表
@@ -261,6 +262,7 @@ enum DouyinRocks {
                 break
             }
             position = payloadStart + length
+            state.lastEnd = position
         }
     }
 
@@ -381,9 +383,21 @@ enum DouyinRocks {
         guard let original = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
             throw douyinError(GL("RocksDB WAL 读取失败，未修改。"))
         }
-        let recyclable = original.count > 6 && original[6] >= 5 && original[6] <= 8
+        // WAL 文件尾部会有预分配的零填充（例如固定 0x233333 字节）。RocksDB 的 log Reader
+        // 遇到 0 类型记录会放弃当前块，所以必须先把尾部零裁掉，再从真正的记录末尾续写。
+        var scanEnd = WalScan()
+        scanWAL(original, into: &scanEnd)
+        var end = scanEnd.lastEnd
+        if end <= 0 || end > original.count { end = original.count }
+        if end < original.count {
+            var tailZero = true
+            for i in end..<original.count where original[i] != 0 { tailZero = false; break }
+            if !tailZero { end = original.count }
+        }
+        let trimmed = end == original.count ? original : original.subdata(in: 0..<end)
+        let recyclable = trimmed.count > 6 && trimmed[6] >= 5 && trimmed[6] <= 8
         let headerSize = recyclable ? 11 : 7
-        var offset = original.count % blockSize
+        var offset = end % blockSize
         var out = Data()
         var start = 0
         var first = true
@@ -418,7 +432,7 @@ enum DouyinRocks {
         }
 
         let attributes = try? FileManager.default.attributesOfItem(atPath: path)
-        var updated = original
+        var updated = trimmed
         updated.append(out)
         try updated.write(to: URL(fileURLWithPath: path), options: .atomic)
         var keep: [FileAttributeKey: Any] = [.posixPermissions: (attributes?[.posixPermissions] as? NSNumber)?.uint16Value ?? 0o600]
@@ -462,7 +476,7 @@ enum DouyinRocks {
             scanWAL(data, into: &state)
             let hit = state.value.map { "seq=\(hex(state.valueSequence)) len=\(hex($0.count))" } ?? "无"
             let t0 = data.count > 6 ? Int(data[6]) : -1
-            parts.append("\(name) size=\(hex(data.count)) batches=\(state.batches) maxSeq=\(hex(state.maxSequence)) broken=\(state.broken ? 1 : 0) t0=\(t0) 命中=\(hit)")
+            parts.append("\(name) size=\(hex(data.count)) used=\(hex(state.lastEnd)) batches=\(state.batches) maxSeq=\(hex(state.maxSequence)) broken=\(state.broken ? 1 : 0) t0=\(t0) 命中=\(hit)")
         }
         return parts.isEmpty ? "无 log 文件" : parts.joined(separator: " | ")
     }
@@ -479,7 +493,7 @@ enum DouyinRocks {
             var state = WalScan()
             scanWAL(data, into: &state)
             let hit = state.value.map { "seq=\(hex(state.valueSequence)) len=\(hex($0.count))" } ?? "无"
-            lines.append("  WAL \(name) size=\(hex(data.count)) batches=\(state.batches) maxSeq=\(hex(state.maxSequence)) broken=\(state.broken ? 1 : 0) 命中=\(hit)")
+            lines.append("  WAL \(name) size=\(hex(data.count)) used=\(hex(state.lastEnd)) batches=\(state.batches) maxSeq=\(hex(state.maxSequence)) broken=\(state.broken ? 1 : 0) 命中=\(hit)")
         }
         for ref in blobs.sorted(by: { $0.fileNumber > $1.fileNumber }) {
             lines.append("  blob \(ref.file) len=\(hex(ref.valueLength)) cf=\(ref.cfId)")
