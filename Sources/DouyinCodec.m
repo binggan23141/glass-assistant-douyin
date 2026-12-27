@@ -229,6 +229,27 @@ static id DYInputFail(NSError **error, NSInteger code, NSString *message, NSData
 
 @implementation DouyinCodec
 
++ (nullable NSString *)keysContaining:(NSData *)data substrings:(NSArray<NSString *> *)parts limit:(NSUInteger)limit {
+    NSError *error = nil;
+    DYArchive *archive = [[DYArchive alloc] initWithData:data error:&error];
+    if (!archive) return [NSString stringWithFormat:@"解析失败：%@", error.localizedDescription ?: @""];
+    NSMutableArray<NSString *> *hits = [NSMutableArray array];
+    NSArray<NSString *> *keys = [archive.rootRefs.allKeys sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+        return [(NSString *)a compare:(NSString *)b options:NSCaseInsensitiveSearch];
+    }];
+    for (NSString *key in keys) {
+        NSString *lower = [key lowercaseString];
+        for (NSString *part in parts) {
+            if ([lower containsString:[part lowercaseString]]) {
+                [hits addObject:key.length > 120 ? [key substringToIndex:120] : key];
+                break;
+            }
+        }
+        if (hits.count >= limit) break;
+    }
+    return hits.count ? [hits componentsJoinedByString:@" | "] : @"无";
+}
+
 + (nullable NSString *)blobInfo:(NSData *)data {
     NSError *error = nil;
     DYArchive *archive = [[DYArchive alloc] initWithData:data error:&error];

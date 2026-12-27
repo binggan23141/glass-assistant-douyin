@@ -646,6 +646,9 @@ enum DouyinRocks {
                 let contexts = textContexts(value, needle: kw, maxCount: 3, radius: 50)
                 if contexts != "无" { lines.append("   [\(kw)] \(contexts)") }
             }
+            if let matches = DouyinCodec.keysContaining(payload, substrings: ["glass", "liquid", "tabbar", "bottom", "navi", "new_bottom", "hit_"], limit: 80) {
+                lines.append("   键匹配: " + matches)
+            }
         }
         let ghPath = "Library/AWEStorage/FilePermanent/AWEGoldenHousePreCacheManager/43/GoldenHouse_cache"
         lines.append(fileProbe(root: root, relative: ghPath))

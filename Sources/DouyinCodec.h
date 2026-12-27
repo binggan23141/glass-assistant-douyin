@@ -8,6 +8,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable NSDictionary *)blobState:(NSData *)data error:(NSError **)error;
 /// 只读诊断：顶层键数量、前几个键名、四个目标键是否存在。
 + (nullable NSString *)blobInfo:(NSData *)data;
+/// 只读诊断：顶层键名里包含任一子串的键（大小写不敏感），最多 limit 个。
++ (nullable NSString *)keysContaining:(NSData *)data substrings:(NSArray<NSString *> *)parts limit:(NSUInteger)limit;
 + (nullable NSData *)patchBlob:(NSData *)data enabled:(BOOL)enabled original:(nullable NSData *)original error:(NSError **)error;
 + (nullable NSDictionary *)chunkObject:(NSData *)data error:(NSError **)error;
 + (nullable NSData *)encodeChunk:(NSDictionary *)object error:(NSError **)error;
