@@ -642,6 +642,10 @@ enum DouyinRocks {
             if let summary = DouyinCodec.blobInfo(payload) { info = summary }
             let glass = countOccurrences(value, of: "glass") + countOccurrences(value, of: "liquid")
             lines.append("\(target): \(hit.file) len=\(hex(value.count)) head=\(head) 含4键=\(value.range(of: key4) != nil ? 1 : 0) glass/liquid=\(glass)\n   \(info)")
+            for kw in ["glass", "liquid", "tabbar", "TabBar", "aiDouyin"] {
+                let contexts = textContexts(value, needle: kw, maxCount: 3, radius: 50)
+                if contexts != "无" { lines.append("   [\(kw)] \(contexts)") }
+            }
         }
         let ghPath = "Library/AWEStorage/FilePermanent/AWEGoldenHousePreCacheManager/43/GoldenHouse_cache"
         lines.append(fileProbe(root: root, relative: ghPath))
@@ -652,6 +656,50 @@ enum DouyinRocks {
             if let summary = DouyinCodec.blobInfo(payload) { info = summary }
             let glass = countOccurrences(gh, of: "glass") + countOccurrences(gh, of: "liquid")
             lines.append("  GH 含4键=\(gh.range(of: key4) != nil ? 1 : 0) glass/liquid=\(glass)\n   \(info)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+
+    static func textContexts(_ data: Data, needle: String, maxCount: Int = 5, radius: Int = 60) -> String {
+        var out: [String] = []
+        var search = data.startIndex
+        let pattern = Data(needle.utf8)
+        while out.count < maxCount, let range = data.range(of: pattern, options: [], in: search..<data.endIndex) {
+            let start = max(data.startIndex, range.lowerBound - radius)
+            let end = min(data.endIndex, range.upperBound + radius)
+            let text = data[start..<end].map { (byte: UInt8) -> String in
+                byte >= 32 && byte < 127 ? String(UnicodeScalar(byte)) : "."
+            }.joined()
+            out.append(text)
+            search = range.upperBound
+        }
+        return out.isEmpty ? "无" : out.joined(separator: " ‖ ")
+    }
+
+    static func goldenHouseProbe(root: String) -> String {
+        let relative = "Library/AWEStorage/FilePermanent/AWEGoldenHousePreCacheManager/43/GoldenHouse_cache"
+        let url = URL(fileURLWithPath: root).appendingPathComponent(relative)
+        guard let data = try? Data(contentsOf: url) else { return "无 GoldenHouse" }
+        var lines: [String] = []
+        let keywords = ["glass", "liquid", "tabbar", "TabBar", "abtest", "ABTest", "experiment", "aiDouyin"]
+        for kw in keywords {
+            let contexts = textContexts(data, needle: kw, maxCount: 3, radius: 50)
+            if contexts != "无" { lines.append("  GH [\(kw)]: \(contexts)") }
+        }
+        if let object = try? PropertyListSerialization.propertyList(from: data, format: nil),
+           let plist = object as? [String: Any],
+           let objects = plist["$objects"] as? [Any] {
+            let strings = objects.compactMap { $0 as? String }
+            let hits = strings.filter {
+                let lower = $0.lowercased()
+                return lower.contains("glass") || lower.contains("liquid") || lower.contains("aidouyin")
+            }
+            lines.append("  GH objects=\(objects.count) strings=\(strings.count) sample=\(strings.prefix(14).joined(separator: ","))")
+            lines.append("  GH 相关字符串: " + (hits.isEmpty ? "无" : hits.prefix(10).joined(separator: " | ")))
+            if let top = plist["$top"] { lines.append("  GH top=" + String(String(describing: top).prefix(200))) }
+        } else {
+            lines.append("  GH bplist 解析失败")
         }
         return lines.joined(separator: "\n")
     }
@@ -680,6 +728,7 @@ enum DouyinRocks {
         lines.append("  gurd_cache: " + dirList(root: root, relative: "Library/Application Support/gurd_cache"))
         lines.append(fileProbe(root: root, relative: "Library/AWEStorage/FilePermanent/AWEGoldenHousePreCacheManager/43/GoldenHouse_cache"))
         lines.append("settingsProbe:\n" + settingsProbe(root: root))
+        lines.append("goldenHouseProbe:\n" + goldenHouseProbe(root: root))
         if let current = try? currentValue(root: root) {
             lines.append("  当前来源=\(current.source) len=\(hex(current.value.count)) fp=\(String(format: "%016llx", fingerprint(current.value)))")
             let payload = archivePayload(current.value)
